@@ -297,23 +297,29 @@ These are observed local test results, not production performance guarantees. Th
 - Automated testing
 - Load testing
 
-## Future Improvements
+## Performance Testing
 
-Potential future enhancements include:
+Load testing performed using Locust against the
+Dockerized Nexus application.
 
-- AWS deployment.
-- CI/CD automation.
-- Distributed tracing.
-- Advanced queue and worker scaling.
-- Additional task handlers.
-- Production deployment and operational benchmarking.
+| Concurrent Users | Jobs Submitted | Completion Observations | Failures |
+|---:|---:|---:|---:|
+| 10 | 280 | 280 | 0 |
+| 25 | 1428 | 1423 | 0 |
+| 50 | 2889 | 2881 | 0 |
+| 100 | 6124 | 6104 | 0 |
 
-## Author
+### 100-user benchmark
 
-**Kushal Chavan**
+- API average response time: 67.65 ms
+- API p95 response time: 130 ms
+- API p99 response time: 180 ms
+- Post-acceptance-to-completion-observation:
+  - Average: 330.54 ms
+  - p95: 600 ms
+  - p99: 640 ms
+- Recorded failures: 0
 
-GitHub: https://github.com/Kushalchavan
-
----
-
-*Built as a practical backend engineering project to explore reliable asynchronous processing, concurrency, distributed systems and production observability.*
+Note: Completion measurements include queue waiting,
+worker processing, and polling detection delay.
+They exclude API submission time.
