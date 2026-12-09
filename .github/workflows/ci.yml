@@ -18,7 +18,7 @@ jobs:
         env:
           POSTGRES_USER: task_processing_user
           POSTGRES_PASSWORD: task_processing_password
-          POSTGRES_DB: task_processing_test
+          POSTGRES_DB: task_processing_test_db
         ports:
           - 5432:5432
         options: >-
