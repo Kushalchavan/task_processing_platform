@@ -58,7 +58,7 @@ jobs:
         run: uv sync --locked --all-groups
 
       - name: Run test suite
-        run: uv run pytest -q
+        run: uv run python -m pytest -q
 
       - name: Build Docker image
         run: docker build -t nexus-api:ci .
