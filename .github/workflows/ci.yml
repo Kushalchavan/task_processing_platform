@@ -1,0 +1,64 @@
+
+name: Nexus CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Run tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: task_processing_user
+          POSTGRES_PASSWORD: task_processing_password
+          POSTGRES_DB: task_processing_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U task_processing_user -d task_processing_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://task_processing_user:task_processing_password@localhost:5432/task_processing_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Run test suite
+        run: uv run pytest -q
+
+      - name: Build Docker image
+        run: docker build -t nexus-api:ci .
