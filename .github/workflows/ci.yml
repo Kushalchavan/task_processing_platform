@@ -38,8 +38,8 @@ jobs:
           --health-retries 5
 
     env:
-      TEST_DATABASE_URL: postgresql+psycopg://task_processing_user:task_processing_password@localhost:5432/task_processing_test
-      TEST_REDIS_URL: redis://localhost:6379/15
+      DATABASE_URL: postgresql+psycopg://task_processing_user:task_processing_password@localhost:5432/task_processing_test_db
+      TEST_DATABASE_URL: postgresql+psycopg://task_processing_user:task_processing_password@localhost:5432/task_processing_test_db
       REDIS_URL: redis://localhost:6379/15
       TEST_REDIS_URL: redis://localhost:6379/15
 
