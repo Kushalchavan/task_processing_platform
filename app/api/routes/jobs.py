@@ -6,8 +6,11 @@ from app.repositories.postgres_job_repository import PostgresJobRepository
 from app.queue.redis_stream import RedisStream
 from app.services.job_service import JobService
 from app.schemas.job import CreateJob, JobResponse
+from app.core.security import verify_api_key
 
-router = APIRouter(prefix="/jobs", tags=["Jobs"])
+router = APIRouter(
+    prefix="/jobs", tags=["Jobs"], dependencies=[Depends(verify_api_key)]
+)
 
 
 def get_job_service(db: Session = Depends(get_db)):

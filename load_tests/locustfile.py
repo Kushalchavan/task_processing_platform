@@ -1,11 +1,41 @@
+import os
 import time
 import uuid
 
+from dotenv import load_dotenv
 from locust import HttpUser, between, task
+
+load_dotenv()
+
+
+def get_api_key() -> str:
+    api_key = os.getenv("NEXUS_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("NEXUS_API_KEY is not configured")
+
+    return api_key
+
+
+API_KEY = get_api_key()
 
 
 class NexusUser(HttpUser):
     wait_time = between(1, 2)
+
+    def on_start(self):
+        self.client.headers["X-API-Key"] = API_KEY
+    
+
+    def record_job_completion(self, start_time, error=None):
+        self.environment.events.request.fire(
+            request_type="JOB",
+            name="End-to-end completion",
+            response_time=(time.perf_counter() - start_time) * 1000,
+            response_length=0,
+            exception=Exception(error) if error else None,
+            context={},
+        )
 
     @task
     def create_and_process_job(self):
@@ -47,41 +77,35 @@ class NexusUser(HttpUser):
             ) as status_response:
 
                 if status_response.status_code != 200:
-                    status_response.failure("Failed to fetch job status")
+                    error = "Failed to fetch job status"
+                    status_response.failure(error)
+                    self.record_job_completion(start_time, error)
                     return
 
                 try:
                     status = status_response.json()["status"]
                 except ValueError, KeyError:
-                    status_response.failure("Invalid job status response")
+                    error = "Invalid job status response"
+                    status_response.failure(error)
+                    self.record_job_completion(start_time, error)
                     return
 
                 if status == "completed":
-                    elapsed_ms = (time.perf_counter() - start_time) * 1000
-
-                    # Record end-to-end completion latency separately.
-                    self.environment.events.request.fire(
-                        request_type="JOB",
-                        name="End-to-end completion",
-                        response_time=elapsed_ms,
-                        response_length=0,
-                        exception=None,
-                        context={},
-                    )
+                    self.record_job_completion(start_time)
                     status_response.success()
                     return
 
                 if status == "failed":
-                    status_response.failure("Job processing failed")
+                    error = "Job processing failed"
+                    status_response.failure(error)
+                    self.record_job_completion(start_time, error)
                     return
+
+                status_response.success()
 
             time.sleep(0.5)
 
-        self.environment.events.request.fire(
-            request_type="JOB",
-            name="End-to-end completion",
-            response_time=timeout * 1000,
-            response_length=0,
-            exception=Exception("Job completion timed out"),
-            context={},
+        self.record_job_completion(
+            start_time,
+            "Job completion timed out",
         )
