@@ -6,11 +6,17 @@ from app.api.routes.jobs import (
     router as jobs_router,
 )
 from app.api.routes.health import router as health_router
+from app.core.middleware import RequestBodyLimitMiddleware
 
 app = FastAPI(
     title="Nexus",
     description="Distributed Task Processing Platform",
     version="1.0.0",
+)
+
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_body_size=64 * 1024,
 )
 
 app.include_router(jobs_router)

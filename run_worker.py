@@ -3,9 +3,8 @@ import signal
 
 from app.database.connection import SessionLocal
 from app.repositories.postgres_job_repository import PostgresJobRepository
+from app.workers.registry_factory import create_task_registry
 from app.services.job_service import JobService
-from app.workers.task_registry import TaskHandlerRegistry
-from app.workers.task_handlers import handle_print_message
 from app.workers.worker import Worker
 from app.queue.redis_stream import RedisStream
 
@@ -31,8 +30,7 @@ def main() -> None:
 
         job_service = JobService(repository, redis_stream)
 
-        registry = TaskHandlerRegistry()
-        registry.register("print_message", handle_print_message)
+        registry = create_task_registry()
 
         worker = Worker(
             job_service=job_service,

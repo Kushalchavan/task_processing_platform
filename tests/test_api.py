@@ -35,14 +35,17 @@ def test_create_job(client):
     response = client.post(
         "/jobs",
         json={
-            "task_type": "send_email",
-            "payload": {"to": "user@example.com"},
+            "task_type": "print_message",
+            "payload": {"message": "Hello Nexus"},
         },
     )
 
     assert response.status_code == 201
-    assert response.json()["task_type"] == "send_email"
-    assert response.json()["status"] == "pending"
+
+    data = response.json()
+
+    assert data["task_type"] == "print_message"
+    assert data["status"] == "pending"
 
 
 def test_create_job_with_invalid_data(client):
@@ -50,7 +53,7 @@ def test_create_job_with_invalid_data(client):
         "/jobs",
         json={
             "task_type": "",
-            "payload": {"to": "user@example.com"},
+            "payload": {"message": "Hello Nexus"},
         },
     )
 
@@ -61,8 +64,8 @@ def test_get_all_jobs(client):
     create_response = client.post(
         "/jobs",
         json={
-            "task_type": "send_email",
-            "payload": {"to": "user@example.com"},
+            "task_type": "print_message",
+            "payload": {"message": "Hello Nexus"},
         },
     )
 
@@ -88,8 +91,8 @@ def test_get_job_id(client):
     create_response = client.post(
         "/jobs",
         json={
-            "task_type": "send_email",
-            "payload": {"to": "user@example.com"},
+            "task_type": "print_message",
+            "payload": {"message": "Hello Nexus"},
         },
     )
 
@@ -100,6 +103,7 @@ def test_get_job_id(client):
 
     assert response.status_code == 200
     assert response.json()["id"] == job_id
+
 
 # Test job pagination
 def test_jobs_pagination(client):
@@ -152,6 +156,7 @@ def test_jobs_pagination(client):
 
     assert [job["id"] for job in data["items"]] == expected_ids[4:]
 
+
 def test_jobs_pagination_empty(client):
     response = client.get("/jobs")
 
@@ -171,7 +176,7 @@ def test_jobs_pagination_offset_out_of_range(client):
         "/jobs",
         json={
             "task_type": "print_message",
-            "payload": {},
+            "payload": {"message": "Hello Nexus"},
         },
     )
 
@@ -200,3 +205,124 @@ def test_jobs_pagination_offset_out_of_range(client):
 def test_jobs_pagination_invalid_parameters(client, query):
     response = client.get(f"/jobs?{query}")
     assert response.status_code == 422
+
+
+def test_create_job_with_unsupported_task_type(client):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": "unknown_task",
+            "payload": {},
+        },
+    )
+
+    assert response.status_code == 422
+
+    response = client.get("/jobs")
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "task_type",
+    [
+        "",
+        "   ",
+        "a" * 101,
+    ],
+)
+def test_create_job_with_invalid_task_type(client, task_type):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": task_type,
+            "payload": {"message": "Hello Nexus"},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_create_job_with_extra_fields(client):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": "print_message",
+            "payload": {"message": "Hello Nexus"},
+            "unexpected_field": True,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_create_job_normalizes_task_type(client):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": "  print_message  ",
+            "payload": {"message": "Hello Nexus"},
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["task_type"] == "print_message"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"message": ""},
+        {"message": "   "},
+        {"message": 123},
+        {"message": None},
+        {"message": "a" * 5001},
+        {"message": "Hello", "extra": True},
+        [],
+        "invalid_payload",
+    ],
+)
+def test_create_job_with_invalid_payload(client, payload):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": "print_message",
+            "payload": payload,
+        },
+    )
+
+    assert response.status_code == 422
+
+    jobs_response = client.get("/jobs")
+
+    assert jobs_response.status_code == 200
+    assert jobs_response.json()["total"] == 0
+
+def test_task_registry_payload_schema_consistency():
+    from app.workers.registry_factory import create_task_registry
+    from app.schemas.task_payload import TASK_PAYLOAD_SCHEMAS
+
+    registry = create_task_registry()
+
+    assert set(registry.supported_tasks()) == set(
+        TASK_PAYLOAD_SCHEMAS
+    )
+
+# 
+def test_create_job_normalizes_payload(client):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": "print_message",
+            "payload": {
+                "message": "  Hello Nexus  ",
+            },
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["payload"] == {
+        "message": "Hello Nexus",
+    }
