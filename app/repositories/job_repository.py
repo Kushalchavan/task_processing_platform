@@ -256,3 +256,27 @@ class JobRepository:
         job.lease_expires_at = None
 
         return job, should_retry
+
+    # The following methods are added to support pagination and counting of jobs.
+    def get_paginated(
+        self,
+        limit: int,
+        offset: int,
+    ) -> list[Job]:
+
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+
+        if offset < 0:
+            raise ValueError("offset cannot be negative")
+
+        sorted_jobs = sorted(
+            self.jobs.values(),
+            key=lambda job: (job.created_at, job.id),
+            reverse=True,
+        )
+
+        return sorted_jobs[offset : offset + limit]
+
+    def count(self) -> int:
+        return len(self.jobs)

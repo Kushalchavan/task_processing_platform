@@ -27,6 +27,7 @@ class PostgresJobRepository:
             lease_owner=job_model.lease_owner,
             lease_expires_at=job_model.lease_expires_at,
             lease_version=job_model.lease_version,
+            created_at=job_model.created_at,
         )
 
     def create(self, job: Job) -> Job:
@@ -42,6 +43,7 @@ class PostgresJobRepository:
             lease_owner=job.lease_owner,
             lease_expires_at=job.lease_expires_at,
             lease_version=job.lease_version,
+            created_at=job.created_at,
         )
 
         self.db.add(job_model)
@@ -61,6 +63,34 @@ class PostgresJobRepository:
         job_models = self.db.query(JobModel).all()
 
         return [self._to_domain(job) for job in job_models]
+
+    def get_paginated(
+        self,
+        limit: int,
+        offset: int,
+    ) -> list[Job]:
+
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+
+        if offset < 0:
+            raise ValueError("offset cannot be negative")
+
+        job_models = (
+            self.db.query(JobModel)
+            .order_by(
+                JobModel.created_at.desc(),
+                JobModel.id.desc(),
+            )
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+
+        return [self._to_domain(job_model) for job_model in job_models]
+
+    def count(self) -> int:
+        return self.db.query(JobModel).count()
 
     def save(self, job: Job) -> Job:
         job_model = self.db.get(JobModel, job.id)

@@ -8,7 +8,6 @@ from app.repositories.job_repository import JobRepository
 from app.services.job_service import JobService
 from main import app, get_job_service
 
-
 TEST_API_KEY = "nexus-test-api-key"
 
 
@@ -70,10 +69,19 @@ def test_get_all_jobs(client):
     assert create_response.status_code == 201
 
     job_id = create_response.json()["id"]
+
     response = client.get("/jobs")
 
     assert response.status_code == 200
-    assert any(job["id"] == job_id for job in response.json())
+
+    data = response.json()
+
+    assert any(job["id"] == job_id for job in data["items"])
+
+    assert data["total"] == 1
+    assert data["limit"] == 20
+    assert data["offset"] == 0
+    assert data["has_more"] is False
 
 
 def test_get_job_id(client):
@@ -92,3 +100,103 @@ def test_get_job_id(client):
 
     assert response.status_code == 200
     assert response.json()["id"] == job_id
+
+# Test job pagination
+def test_jobs_pagination(client):
+    created_ids = []
+
+    for i in range(5):
+        response = client.post(
+            "/jobs",
+            json={
+                "task_type": "print_message",
+                "payload": {"message": f"Job {i}"},
+            },
+        )
+
+        assert response.status_code == 201
+        created_ids.append(response.json()["id"])
+
+    expected_ids = list(reversed(created_ids))
+
+    response = client.get("/jobs?limit=2&offset=0")
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert len(data["items"]) == 2
+    assert data["total"] == 5
+    assert data["limit"] == 2
+    assert data["offset"] == 0
+    assert data["has_more"] is True
+
+    assert [job["id"] for job in data["items"]] == expected_ids[:2]
+
+    response = client.get("/jobs?limit=2&offset=2")
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert len(data["items"]) == 2
+    assert data["has_more"] is True
+
+    assert [job["id"] for job in data["items"]] == expected_ids[2:4]
+
+    response = client.get("/jobs?limit=2&offset=4")
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert len(data["items"]) == 1
+    assert data["has_more"] is False
+
+    assert [job["id"] for job in data["items"]] == expected_ids[4:]
+
+def test_jobs_pagination_empty(client):
+    response = client.get("/jobs")
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "items": [],
+        "total": 0,
+        "limit": 20,
+        "offset": 0,
+        "has_more": False,
+    }
+
+
+def test_jobs_pagination_offset_out_of_range(client):
+    response = client.post(
+        "/jobs",
+        json={
+            "task_type": "print_message",
+            "payload": {},
+        },
+    )
+
+    assert response.status_code == 201
+    response = client.get("/jobs?limit=10&offset=100")
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["items"] == []
+    assert data["total"] == 1
+    assert data["offset"] == 100
+    assert data["has_more"] is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "limit=0",
+        "limit=-1",
+        "limit=101",
+        "limit=abc",
+        "offset=-1",
+        "offset=abc",
+    ],
+)
+def test_jobs_pagination_invalid_parameters(client, query):
+    response = client.get(f"/jobs?{query}")
+    assert response.status_code == 422

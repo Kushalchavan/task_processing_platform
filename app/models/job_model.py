@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import String, Integer, JSON, DateTime, Text, text
+from sqlalchemy import String, Integer, JSON, DateTime, Text, text, func, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -8,6 +8,10 @@ from app.database.base import Base
 
 class JobModel(Base):
     __tablename__ = "jobs"
+
+    __table_args__ = (
+        Index("ix_jobs_created_at_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     task_type: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -45,4 +49,9 @@ class JobModel(Base):
         nullable=False,
         default=0,
         server_default=text("0"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
     )

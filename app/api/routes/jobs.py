@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database.dependencies import get_db
 from app.repositories.postgres_job_repository import PostgresJobRepository
 from app.queue.redis_stream import RedisStream
 from app.services.job_service import JobService
-from app.schemas.job import CreateJob, JobResponse
+from app.schemas.job import CreateJob, JobResponse, PaginatedJobResponse
 from app.core.security import verify_api_key
 
 router = APIRouter(
@@ -44,8 +44,13 @@ def get_job(
     return job
 
 
-@router.get("", response_model=list[JobResponse])
+@router.get("", response_model=PaginatedJobResponse)
 def get_all_jobs(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     service: JobService = Depends(get_job_service),
 ):
-    return service.get_all_jobs()
+    return service.get_paginated_jobs(
+        limit=limit,
+        offset=offset,
+    )

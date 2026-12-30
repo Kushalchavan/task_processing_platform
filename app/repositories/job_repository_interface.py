@@ -11,6 +11,14 @@ class JobRepositoryInterface(Protocol):
 
     def get_all(self) -> list[Job]: ...
 
+    def get_paginated(
+        self,
+        limit: int,
+        offset: int,
+    ) -> list[Job]: ...
+
+    def count(self) -> int: ...
+
     def save(self, job: Job) -> Job: ...
 
     def claim_next_job(

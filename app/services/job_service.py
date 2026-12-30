@@ -42,6 +42,34 @@ class JobService:
     def get_all_jobs(self):
         return self.job_repository.get_all()
 
+    # Pagination is handled in the service layer to keep the repository interface simple and focused on data access.
+    def get_paginated_jobs(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+
+        if offset < 0:
+            raise ValueError("offset cannot be negative")
+
+        jobs = self.job_repository.get_paginated(
+            limit=limit,
+            offset=offset,
+        )
+
+        total = self.job_repository.count()
+
+        return {
+            "items": jobs,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + len(jobs) < total,
+        }
+
     def update_job_status(self, job_id: str, status: JobStatus | str):
         try:
             job = self.job_repository.get_by_id(job_id)
