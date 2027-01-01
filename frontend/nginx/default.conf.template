@@ -1,3 +1,42 @@
+# Validate the request origin
+map $http_origin $origin_allowed {
+    default 0;
+    "${NEXUS_ALLOWED_ORIGIN}" 1;
+}
+
+# Require a trusted origin for unsafe HTTP methods
+map "$request_method:$origin_allowed" $csrf_blocked {
+    default 1;
+    "GET:0" 0;
+    "GET:1" 0;
+    "HEAD:0" 0;
+    "HEAD:1" 0;
+    "POST:1" 0;
+    "PUT:1" 0;
+    "PATCH:1" 0;
+    "DELETE:1" 0;
+}
+
+# Apply the stricter creation limit only to POST requests
+map $request_method $job_creation_key {
+    default "";
+    POST $binary_remote_addr;
+}
+
+# Shared memory zones for rate limiting
+limit_req_zone $binary_remote_addr
+    zone=jobs_api:10m rate=10r/s;
+
+limit_req_zone $job_creation_key
+    zone=job_creation:10m rate=2r/s;
+
+limit_req_zone $binary_remote_addr
+    zone=health_api:10m rate=5r/s;
+
+# Protect dashboard authentication
+limit_req_zone $binary_remote_addr
+    zone=dashboard:10m rate=10r/s;
+
 server {
     listen 80;
     server_name localhost;
@@ -8,11 +47,21 @@ server {
     server_tokens off;
     client_max_body_size 64k;
 
+    # Operator authentication
+    auth_basic "Nexus Operator Dashboard";
+    auth_basic_user_file /etc/nginx/secrets/.htpasswd;
+
+    # Default rate limit for dashboard routes
+    limit_req zone=dashboard burst=40 nodelay;
+    limit_req_status 429;
+    limit_req_log_level warn;
+
+
     # Docker internal DNS
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $backend http://api:8000;
 
-    # Basic security headers
+    # Security headers
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "no-referrer" always;
@@ -28,8 +77,26 @@ server {
         application/xml
         image/svg+xml;
 
+    # Internal frontend health check
+    location = /nginx-health {
+        auth_basic off;
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
     # Protected jobs API
     location ~ ^/api/jobs(/|$) {
+
+        # Cross-site request protection
+        if ($csrf_blocked = 1) {
+            return 403;
+        }
+
+        # Rate limiting
+        limit_req zone=jobs_api burst=20 nodelay;
+        limit_req zone=job_creation burst=5 nodelay;
+
         rewrite ^/api(/.*)$ $1 break;
 
         proxy_pass $backend;
@@ -40,21 +107,27 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
+        proxy_set_header Authorization "";
         proxy_set_header X-API-Key "${NEXUS_API_KEY}";
 
         proxy_connect_timeout 5s;
         proxy_send_timeout 15s;
         proxy_read_timeout 15s;
+        proxy_next_upstream off;
     }
 
-    # Health endpoints
+    # Protected backend health endpoints
     location ~ ^/api/health/(live|ready)$ {
+
+        limit_req zone=health_api burst=10 nodelay;
+
         rewrite ^/api(/.*)$ $1 break;
 
         proxy_pass $backend;
 
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header Authorization "";
         proxy_set_header X-API-Key "";
 
         proxy_connect_timeout 5s;

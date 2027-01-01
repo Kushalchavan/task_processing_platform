@@ -25,7 +25,7 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 
 # Only substitute our application environment variable
-ENV NGINX_ENVSUBST_FILTER="^NEXUS_API_KEY$"
+ENV NGINX_ENVSUBST_FILTER="^(NEXUS_API_KEY|NEXUS_ALLOWED_ORIGIN)$"
 
 EXPOSE 80
 

@@ -62,7 +62,7 @@ jobs:
         run: uv sync --locked --all-groups
 
       - name: Run test suite
-        run: uv run python -m pytest -q
+        run: uv run python -m pytest -q tests
 
   frontend:
     name: Frontend lint and build
@@ -132,14 +132,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -161,14 +153,176 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
-      - name: Validate Nginx configuration
+      - name: Run Nginx security smoke tests
         if: matrix.component == 'frontend'
+        shell: bash
         run: |
+          set -euo pipefail
+
+          PASSWORD_FILE="$RUNNER_TEMP/nexus.htpasswd"
+
           docker run --rm \
-            -e NEXUS_API_KEY=test-only-key \
-            ${{ matrix.image }}:latest nginx -t
+            --entrypoint htpasswd \
+            httpd:2.4-alpine \
+            -nbB -C 4 ci-user ci-test-password \
+            > "$PASSWORD_FILE"
+
+          chmod 644 "$PASSWORD_FILE"
+
+          docker run --rm \
+            -e NEXUS_API_KEY=ci-test-key \
+            -e NEXUS_ALLOWED_ORIGIN=http://localhost:18080 \
+            -v "$PASSWORD_FILE:/etc/nginx/secrets/.htpasswd:ro" \
+            "${{ matrix.image }}:latest" nginx -t
+
+          trap 'docker rm -f nexus-security-test >/dev/null 2>&1 || true; rm -f "$PASSWORD_FILE"' EXIT
+
+          docker run -d \
+            --name nexus-security-test \
+            -p 127.0.0.1:18080:80 \
+            -e NEXUS_API_KEY=ci-test-key \
+            -e NEXUS_ALLOWED_ORIGIN=http://localhost:18080 \
+            -v "$PASSWORD_FILE:/etc/nginx/secrets/.htpasswd:ro" \
+            "${{ matrix.image }}:latest"
+
+          BASE_URL="http://localhost:18080"
+
+          for i in $(seq 1 30); do
+            if curl -fsS "$BASE_URL/nginx-health"; then
+              break
+            fi
+            sleep 1
+          done
+
+          assert_status() {
+            local expected="$1"
+            shift
+
+            local actual
+            actual=$(curl -sS -o /dev/null \
+              -w "%{http_code}" "$@")
+
+            if [ "$actual" != "$expected" ]; then
+              echo "FAIL: Expected $expected, got $actual"
+              exit 1
+            fi
+
+            echo "PASS: HTTP $actual"
+          }
+
+          echo "Testing internal health endpoint"
+          assert_status 200 "$BASE_URL/nginx-health"
+
+          echo "Testing unauthenticated dashboard"
+          assert_status 401 "$BASE_URL/"
+
+          echo "Testing authenticated dashboard"
+          assert_status 200 \
+            -u ci-user:ci-test-password "$BASE_URL/"
+
+          echo "Testing invalid credentials"
+          assert_status 401 \
+            -u ci-user:wrong-password "$BASE_URL/"
+
+          echo "Testing unauthenticated jobs API"
+          assert_status 401 "$BASE_URL/api/jobs"
+
+          echo "Testing malicious origin"
+          assert_status 403 \
+            -u ci-user:ci-test-password \
+            -X POST \
+            -H "Origin: https://evil.example" \
+            -H "Content-Type: application/json" \
+            -d '{}' "$BASE_URL/api/jobs"
+
+          echo "Testing missing origin"
+          assert_status 403 \
+            -u ci-user:ci-test-password \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -d '{}' "$BASE_URL/api/jobs"
+
+          echo "Testing blocked metrics endpoint"
+          assert_status 404 \
+            -u ci-user:ci-test-password \
+            "$BASE_URL/api/metrics"
+
+          echo "Testing POST rate limiting"
+
+          sleep 3
+
+          RESULTS=$(seq 1 15 | xargs -P 15 -I '{}' \
+            curl -sS -o /dev/null -w "%{http_code}\n" \
+            -X POST \
+            -H "Origin: http://localhost:18080" \
+            "$BASE_URL/api/jobs")
+
+          echo "$RESULTS" | sort | uniq -c
+
+          echo "$RESULTS" | grep -qx 401
+          echo "$RESULTS" | grep -qx 429
+
+          if echo "$RESULTS" | grep -qvE '^(401|429)$'; then
+            echo "FAIL: Unexpected response"
+            exit 1
+          fi
+
+          echo "All Nginx security smoke tests passed"
+
+  publish:
+    name: Publish Docker images
+    runs-on: ubuntu-latest
+    needs:
+      - docker
+
+    if: github.event_name == 'push'
+
+    permissions:
+      contents: read
+      packages: write
+
+    strategy:
+      matrix:
+        include:
+          - context: .
+            dockerfile: ./Dockerfile
+            image: ghcr.io/kushalchavan/nexus
+            component: backend
+
+          - context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+            image: ghcr.io/kushalchavan/nexus-frontend
+            component: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ matrix.image }}
+          tags: |
+            type=raw,value=latest
+            type=sha
 
       - name: Publish Docker image
-        if: github.event_name == 'push'
-        run: |
-          docker push --all-tags "${{ matrix.image }}"
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.component }}

@@ -22,3 +22,6 @@ Thumbs.db
 
 # Frontend has its own Docker build context
 frontend/
+
+.htpasswd
+secrets/
