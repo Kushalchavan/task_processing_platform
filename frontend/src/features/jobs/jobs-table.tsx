@@ -6,7 +6,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
+import { Link } from "react-router-dom";
 import { JobStatusBadge } from "./job-status-badge";
 
 import type { Job } from "@/types/job";
@@ -46,7 +46,9 @@ export function JobsTable({ jobs }: JobsTableProps) {
                   className="font-mono text-xs"
                   title={job.id}
                 >
-                  {job.id.slice(0, 8)}...
+                  <Link to={`/jobs/${encodeURIComponent(job.id)}`} className="font-medium text-primary hover:underline">
+                    {job.id.slice(0, 8)}...
+                  </Link>
                 </TableCell>
 
                 <TableCell>{job.task_type}</TableCell>
