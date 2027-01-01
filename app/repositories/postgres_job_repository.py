@@ -51,6 +51,22 @@ class PostgresJobRepository:
 
         return job
 
+    def create_with_outbox(self, job: Job) -> Job:
+        created_job = self.create(job)
+
+        outbox_event = OutboxEventModel(
+            event_type="job.created",
+            aggregate_id=created_job.id,
+            payload={
+                "job_id": created_job.id,
+            },
+        )
+
+        self.db.add(outbox_event)
+        self.db.flush()
+
+        return created_job
+
     def get_by_id(self, job_id: str) -> Job | None:
         job_model = self.db.get(JobModel, job_id)
 

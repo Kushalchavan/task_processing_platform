@@ -115,22 +115,31 @@ class OutboxDispatcher:
                 )
                 return
 
-            # Step 2: Extract and validate the event data.
-            if event["event_type"] != "job.retry_scheduled":
-                raise ValueError(f"Unsupported event type: {event['event_type']}")
-
+            # Step 2: Extract event data.
+            event_type = event["event_type"]
             payload = event["payload"]
-
             job_id = payload["job_id"]
-            retry_at = datetime.fromisoformat(payload["retry_at"])
 
-            # Step 3: Publish the retry instruction to Redis.
-            self.redis_stream.schedule_delayed_job(
-                job_id=job_id,
-                retry_at=retry_at,
-            )
+            # Step 3: Publish based on the event type.
+            if event_type == "job.created":
+                self.redis_stream.publish_job(job_id)
 
-            # Step 4: Mark the event as published in PostgreSQL.
+            elif event_type == "job.retry_scheduled":
+                retry_at = datetime.fromisoformat(
+                    payload["retry_at"]
+                )
+
+                self.redis_stream.schedule_delayed_job(
+                    job_id=job_id,
+                    retry_at=retry_at,
+                )
+
+            else:
+                raise ValueError(
+                    f"Unsupported event type: {event_type}"
+                )
+
+            # Step 4: Mark the event as published.
             db = SessionLocal()
 
             try:
@@ -191,7 +200,7 @@ class OutboxDispatcher:
 
             finally:
                 db.close()
-
+    
     def dispatch_once(self) -> int:
         """Claim and process one batch of outbox events."""
 

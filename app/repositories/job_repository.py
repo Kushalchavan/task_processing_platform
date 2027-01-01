@@ -7,10 +7,26 @@ class JobRepository:
 
     def __init__(self):
         self.jobs: dict[str, Job] = {}
+        self.outbox_events: list[dict] = []
 
     def create(self, job: Job) -> Job:
         self.jobs[job.id] = job
         return job
+
+    def create_with_outbox(self, job: Job) -> Job:
+        created_job = self.create(job)
+
+        self.outbox_events.append(
+            {
+                "event_type": "job.created",
+                "aggregate_id": created_job.id,
+                "payload": {
+                    "job_id": created_job.id,
+                },
+            }
+        )
+
+        return created_job
 
     def get_by_id(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)

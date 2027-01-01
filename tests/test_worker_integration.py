@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
+from sqlalchemy.orm import Session
+
 from app.queue.redis_stream import RedisStream, STREAM_NAME
 from app.repositories.postgres_job_repository import PostgresJobRepository
 from app.services.job_service import JobService
@@ -9,21 +11,57 @@ from app.workers.task_handlers import handle_print_message
 from app.workers.worker import Worker
 from app.domain.job import JobStatus
 from app.queue.delayed_job_dispatcher import DelayedJobDispatcher
+from app.queue.outbox_dispatcher import OutboxDispatcher
+
+
+def dispatch_initial_job(
+    db_session,
+    redis_stream,
+    monkeypatch,
+):
+    # Bind dispatcher sessions to the isolated test connection.
+    connection = db_session.connection()
+
+    def create_test_session():
+        return Session(
+            bind=connection,
+            join_transaction_mode="create_savepoint",
+        )
+
+    # Release the current session's savepoint.
+    db_session.commit()
+
+    monkeypatch.setattr(
+        "app.queue.outbox_dispatcher.SessionLocal",
+        create_test_session,
+    )
+
+    dispatcher = OutboxDispatcher(
+        redis_stream=redis_stream,
+        poll_interval=0.1,
+        batch_size=10,
+    )
+
+    dispatched_count = dispatcher.dispatch_once()
+
+    assert dispatched_count == 1
+
+    db_session.expire_all()
 
 
 def test_worker_processes_postgres_job(db_session):
-    # 1. Connect the service to the real test database
     repository = PostgresJobRepository(db_session)
     redis_stream = Mock(spec=RedisStream)
     job_service = JobService(repository, redis_stream)
-    # 2. Create a registry and register the handler
+
     registry = TaskHandlerRegistry()
     registry.register("print_message", handle_print_message)
 
-    # 3. Create a real job in PostgreSQL
     job = job_service.create_job(
         task_type="print_message",
-        payload={"message": "Hello from Task Processing Platform!"},
+        payload={
+            "message": "Hello from Task Processing Platform!"
+        },
     )
 
     redis_stream.consume_one.return_value = {
@@ -33,7 +71,6 @@ def test_worker_processes_postgres_job(db_session):
 
     assert job.status == JobStatus.PENDING
 
-    # 4. Create the worker
     worker = Worker(
         job_service=job_service,
         task_registry=registry,
@@ -41,13 +78,10 @@ def test_worker_processes_postgres_job(db_session):
         consumer_name="worker-test",
     )
 
-    # 5. Process the job
     result = worker.process_one_job()
 
-    # 6. Verify execution
     assert result is True
 
-    # 7. Verify the persisted status
     updated_job = job_service.get_job(job.id)
 
     assert updated_job is not None
@@ -55,7 +89,9 @@ def test_worker_processes_postgres_job(db_session):
     assert updated_job.attempts == 1
 
 
-def test_worker_schedules_retry_in_postgres_when_handler_fails(db_session):
+def test_worker_schedules_retry_in_postgres_when_handler_fails(
+    db_session,
+):
     repository = PostgresJobRepository(db_session)
     redis_stream = Mock(spec=RedisStream)
     job_service = JobService(repository, redis_stream)
@@ -98,15 +134,24 @@ def test_worker_schedules_retry_in_postgres_when_handler_fails(db_session):
 
     redis_stream.schedule_delayed_job.assert_called_once()
 
-    scheduled_job_id = redis_stream.schedule_delayed_job.call_args.kwargs["job_id"]
+    scheduled_job_id = (
+        redis_stream.schedule_delayed_job.call_args.kwargs[
+            "job_id"
+        ]
+    )
+
     assert scheduled_job_id == job.id
 
 
-def test_worker_recovers_abandoned_pending_message(db_session, clean_test_redis):
+def test_worker_recovers_abandoned_pending_message(
+    db_session,
+    clean_test_redis,
+    monkeypatch,
+):
     repository = PostgresJobRepository(db_session)
     redis_stream = RedisStream(clean_test_redis)
 
-    # Start with a clean stream and create its consumer group.
+    # Start with a clean stream and consumer group.
     redis_stream.redis.delete(STREAM_NAME)
     redis_stream.create_consumer_group()
 
@@ -120,7 +165,14 @@ def test_worker_recovers_abandoned_pending_message(db_session, clean_test_redis)
         payload={"message": "Recovered successfully!"},
     )
 
-    # Worker A receives the message but crashes before processing it.
+    # Publish the initial job through the transactional outbox.
+    dispatch_initial_job(
+        db_session,
+        redis_stream,
+        monkeypatch,
+    )
+
+    # Worker A receives the message but crashes before processing.
     message = redis_stream.consume_one("worker-1")
 
     assert message is not None
@@ -146,11 +198,15 @@ def test_worker_recovers_abandoned_pending_message(db_session, clean_test_redis)
     assert updated_job.attempts == 1
 
 
-def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
+def test_worker_retries_failed_job_successfully(
+    db_session,
+    clean_test_redis,
+    monkeypatch,
+):
     repository = PostgresJobRepository(db_session)
     redis_stream = RedisStream(clean_test_redis)
 
-    # Keep this test isolated from Redis data left by other tests.
+    # Keep this test isolated from other Redis data.
     redis_stream.redis.delete(STREAM_NAME)
     redis_stream.redis.delete("nexus:delayed_jobs")
     redis_stream.create_consumer_group()
@@ -176,6 +232,13 @@ def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
         payload={"message": "Retry me"},
     )
 
+    # Publish the initial job through the transactional outbox.
+    dispatch_initial_job(
+        db_session,
+        redis_stream,
+        monkeypatch,
+    )
+
     worker = Worker(
         job_service=job_service,
         task_registry=registry,
@@ -183,7 +246,7 @@ def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
         consumer_name="worker-test",
     )
 
-    # First attempt: the handler fails and schedules a delayed retry.
+    # First attempt: handler fails and schedules a retry.
     assert worker.process_one_job() is True
 
     updated_job = job_service.get_job(job.id)
@@ -194,7 +257,9 @@ def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
     assert updated_job.next_retry_at is not None
 
     # Make the retry due in both PostgreSQL and Redis.
-    retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    retry_at = datetime.now(timezone.utc) - timedelta(
+        seconds=1
+    )
 
     # Update the retry timestamp in PostgreSQL.
     updated_job.next_retry_at = retry_at
@@ -207,7 +272,7 @@ def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
         retry_at=retry_at,
     )
 
-    # The dispatcher moves the due job into the Redis Stream.
+    # Move the due job into the Redis Stream.
     dispatcher = DelayedJobDispatcher(
         redis_stream=redis_stream,
         poll_interval=0.1,
@@ -215,9 +280,10 @@ def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
     )
 
     dispatched_count = dispatcher.dispatch_once()
+
     assert dispatched_count == 1
 
-    # Second attempt: the handler succeeds.
+    # Second attempt: handler succeeds.
     assert worker.process_one_job() is True
 
     completed_job = job_service.get_job(job.id)
@@ -228,7 +294,9 @@ def test_worker_retries_failed_job_successfully(db_session, clean_test_redis):
     assert execution_count == 2
 
 
-def test_worker_recovers_and_executes_expired_postgres_lease(db_session):
+def test_worker_recovers_and_executes_expired_postgres_lease(
+    db_session,
+):
     repository = PostgresJobRepository(db_session)
     redis_stream = Mock(spec=RedisStream)
     job_service = JobService(repository, redis_stream)
@@ -249,7 +317,7 @@ def test_worker_recovers_and_executes_expired_postgres_lease(db_session):
         payload={"message": "Recover this job"},
     )
 
-    # Worker A claims the job but crashes before executing it.
+    # Worker A claims the job but crashes before execution.
     claimed_job = job_service.claim_job(
         job_id=str(job.id),
         worker_id="worker-A",
@@ -261,7 +329,10 @@ def test_worker_recovers_and_executes_expired_postgres_lease(db_session):
     assert claimed_job.attempts == 1
 
     # Simulate Worker A's lease expiring.
-    claimed_job.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    claimed_job.lease_expires_at = (
+        datetime.now(timezone.utc) - timedelta(seconds=1)
+    )
+
     repository.save(claimed_job)
     repository.commit()
 
@@ -275,7 +346,6 @@ def test_worker_recovers_and_executes_expired_postgres_lease(db_session):
 
     recovered_count = worker_b.recover_expired_jobs()
 
-    # Verify recovery and execution.
     assert recovered_count == 1
     assert execution_count == 1
 
@@ -287,7 +357,6 @@ def test_worker_recovers_and_executes_expired_postgres_lease(db_session):
     assert completed_job.lease_owner is None
     assert completed_job.lease_expires_at is None
 
-    # Recovery executes the already-claimed job directly.
-    # It does not consume or claim another Redis message.
+    # Recovery does not consume another Redis message.
     redis_stream.consume_one.assert_not_called()
     redis_stream.claim_one_pending.assert_not_called()

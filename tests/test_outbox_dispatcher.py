@@ -225,3 +225,101 @@ def test_dispatch_once_returns_zero_when_no_events():
 
     dispatcher.claim_events.assert_called_once()
     dispatcher.process_event.assert_not_called()
+
+
+def test_process_job_created_event():
+    event = {
+        "id": "event-1",
+        "event_type": "job.created",
+        "aggregate_id": "job-1",
+        "payload": {
+            "job_id": "job-1",
+        },
+    }
+
+    redis_stream = Mock(spec=RedisStream)
+
+    with patch(
+        "app.queue.outbox_dispatcher.SessionLocal"
+    ) as session_factory:
+        with patch(
+            "app.queue.outbox_dispatcher.OutboxRepository"
+        ) as repository_class:
+
+            db = session_factory.return_value
+            repository = repository_class.return_value
+
+            repository.renew_claim.return_value = True
+            repository.mark_published.return_value = True
+
+            dispatcher = OutboxDispatcher(
+                redis_stream=redis_stream
+            )
+
+            dispatcher.process_event(event)
+
+    redis_stream.publish_job.assert_called_once_with(
+        "job-1"
+    )
+
+    redis_stream.schedule_delayed_job.assert_not_called()
+
+    repository.mark_published.assert_called_once_with(
+        event_id="event-1",
+        dispatcher_id=dispatcher.dispatcher_id,
+    )
+
+    repository.mark_failed.assert_not_called()
+
+    assert db.commit.call_count == 2
+    assert db.close.call_count == 2
+
+
+def test_job_created_event_handles_redis_failure():
+    event = {
+        "id": "event-1",
+        "event_type": "job.created",
+        "aggregate_id": "job-1",
+        "payload": {
+            "job_id": "job-1",
+        },
+    }
+
+    redis_stream = Mock(spec=RedisStream)
+
+    redis_stream.publish_job.side_effect = ConnectionError(
+        "Redis unavailable"
+    )
+
+    with patch(
+        "app.queue.outbox_dispatcher.SessionLocal"
+    ) as session_factory:
+        with patch(
+            "app.queue.outbox_dispatcher.OutboxRepository"
+        ) as repository_class:
+
+            db = session_factory.return_value
+            repository = repository_class.return_value
+
+            repository.renew_claim.return_value = True
+
+            dispatcher = OutboxDispatcher(
+                redis_stream=redis_stream
+            )
+
+            dispatcher.process_event(event)
+
+    redis_stream.publish_job.assert_called_once_with(
+        "job-1"
+    )
+
+    repository.mark_published.assert_not_called()
+
+    repository.mark_failed.assert_called_once_with(
+        event_id="event-1",
+        dispatcher_id=dispatcher.dispatcher_id,
+        error="Redis unavailable",
+    )
+
+    assert db.commit.call_count == 2
+    assert db.close.call_count == 2

@@ -21,21 +21,22 @@ class JobService:
     def create_job(self, task_type: str, payload: dict[str, Any]):
         job = create_job(task_type, payload)
 
-        # First persist the job in PostgreSQL.
         try:
-            created_job = self.job_repository.create(job)
+            # Persist the job and outbox event atomically.
+            created_job = self.job_repository.create_with_outbox(job)
+
             self.job_repository.commit()
+
         except Exception:
             self.job_repository.rollback()
             raise
 
-        # Then publish its ID to Redis.
-        self.redis_stream.publish_job(created_job.id)
-
-        JOBS_CREATED.labels(task_type=created_job.task_type).inc()
+        JOBS_CREATED.labels(
+            task_type=created_job.task_type
+        ).inc()
 
         return created_job
-
+    
     def get_job(self, job_id: str):
         return self.job_repository.get_by_id(job_id)
 
