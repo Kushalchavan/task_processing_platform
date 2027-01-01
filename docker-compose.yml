@@ -70,6 +70,29 @@ services:
       timeout: 15s
       retries: 3
       start_period: 15s
+    
+  frontend:
+    image: nexus-frontend:local
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nexus-frontend
+    restart: unless-stopped
+    environment:
+      NEXUS_API_KEY: ${NEXUS_API_KEY:?NEXUS_API_KEY must be set}
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1/index.html || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   worker:
     image: nexus-api

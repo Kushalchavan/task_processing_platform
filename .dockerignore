@@ -19,3 +19,6 @@ __pycache__/
 *.log
 .DS_Store
 Thumbs.db
+
+# Frontend has its own Docker build context
+frontend/
