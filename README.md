@@ -55,6 +55,19 @@ Additional workloads can be integrated through the task registry.
 
 ---
 
+## Project Demonstration
+
+An end-to-end demonstration of Nexus running locally,
+showcasing asynchronous task processing, job management,
+system health, observability and containerized infrastructure.
+
+
+
+https://github.com/user-attachments/assets/627b9ef8-098d-475f-8a32-fe33ca86e3c6
+
+
+
+
 ## Key Features
 
 ### Asynchronous Task Processing
